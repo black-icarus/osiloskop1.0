@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ESP32 Web Oscilloscope - Dual Channel</title>
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: 'Courier New', monospace;
+      background: #0a0e1a;
+      color: #00ff88;
+      padding: 20px;
+      min-height: 100vh;
+    }
+    h1 {
+      text-align: center;
+      margin-bottom: 8px;
+      font-size: 24px;
+      text-shadow: 0 0 10px #00ff88;
+    }
+    .subtitle {
+      text-align: center;
+      color: #5a8;
+      font-size: 12px;
+      margin-bottom: 20px;
+    }
+    .container {
+      max-width: 1100px;
+      margin: 0 auto;
+    }
+    .status {
+      padding: 10px;
+      background: #111827;
+      border: 1px solid #1f2937;
+      border-radius: 6px;
+      margin-bottom: 15px;
+      font-size: 13px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .status-dot {
+      display: inline-block;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #ef4444;
+      margin-right: 6px;
+      vertical-align: middle;
+    }
+    .status-dot.connected {
+      background: #00ff88;
+      box-shadow: 0 0 8px #00ff88;
+    }
+    .toggle-row {
+      display: flex;
+      gap: 10px;
+      margin-bottom: 12px;
+      flex-wrap: wrap;
+    }
+    .toggle-btn {
+      flex: 1;
+      min-width: 140px;
+      padding: 8px;
+      border: 2px solid #1f2937;
+      border-radius: 6px;
+      background: #0a0e1a;
+      color: #5a8;
+      cursor: pointer;
+      font-family: inherit;
+      font-size: 13px;
+      transition: all 0.2s;
+    }
+    .toggle-btn.active.ch1 {
+      border-color: #00ff88;
+      color: #00ff88;
+      box-shadow: 0 0 10px rgba(0,255,136,0.3);
+    }
+    .toggle-btn.active.ch2 {
+      border-color: #ffaa00;
+      color: #ffaa00;
+      box-shadow: 0 0 10px rgba(255,170,0,0.3);
+    }
+    canvas {
+      background: #000;
+      border: 2px solid #1f2937;
+      border-radius: 6px;
+      width: 100%;
+      display: block;
+    }
+    .channels {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 15px;
+      margin-top: 15px;
+    }
+    @media (max-width: 700px) {
+      .channels { grid-template-columns: 1fr; }
+    }
+    .channel-card {
+      background: #111827;
+      border: 1px solid #1f2937;
+      border-radius: 6px;
+      padding: 12px;
+    }
+    .channel-card.ch1 { border-left: 4px solid #00ff88; }
+    .channel-card.ch2 { border-left: 4px solid #ffaa00; }
+    .channel-title {
+      font-size: 14px;
+      font-weight: bold;
+      margin-bottom: 10px;
+    }
+    .ch1 .channel-title { color: #00ff88; }
+    .ch2 .channel-title { color: #ffaa00; }
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 8px;
+    }
+    .stat-box {
+      background: #0a0e1a;
+      padding: 6px;
+      border-radius: 4px;
+      text-align: center;
+    }
+    .stat-label {
+      font-size: 10px;
+      color: #5a8;
+    }
+    .stat-value {
+      font-size: 14px;
+      font-weight: bold;
+    }
+    .ch1 .stat-value { color: #00ff88; }
+    .ch2 .stat-value { color: #ffaa00; }
+    .footer {
+      text-align: center;
+      margin-top: 20px;
+      font-size: 11px;
+      color: #555;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>⚡ ESP32 Dual-Channel Oscilloscope</h1>
+    <div class="subtitle">Real-time via MQTT + WebSocket</div>
+    
+    <div class="status">
+      <div>
+        <span class="status-dot" id="statusDot"></span>
+        <span id="statusText">Connecting to broker...</span>
+      </div>
+      <div id="packetCount">Packets: CH1=0 CH2=0</div>
+    </div>
+
+    <div class="toggle-row">
+      <button class="toggle-btn ch1 active" id="toggleCH1">CH1 (GPIO34) ●</button>
+      <button class="toggle-btn ch2 active" id="toggleCH2">CH2 (GPIO35) ●</button>
+    </div>
+
+    <canvas id="scope" width="1100" height="450"></canvas>
+
+    <div class="channels">
+      <div class="channel-card ch1">
+        <div class="channel-title">CH1 - GPIO34</div>
+        <div class="stats-grid">
+          <div class="stat-box"><div class="stat-label">MIN</div><div class="stat-value" id="ch1Min">--</div></div>
+          <div class="stat-box"><div class="stat-label">MAX</div><div class="stat-value" id="ch1Max">--</div></div>
+          <div class="stat-box"><div class="stat-label">AVG</div><div class="stat-value" id="ch1Avg">--</div></div>
+          <div class="stat-box"><div class="stat-label">Vpp</div><div class="stat-value" id="ch1Vpp">--</div></div>
+        </div>
+      </div>
+      <div class="channel-card ch2">
+        <div class="channel-title">CH2 - GPIO35</div>
+        <div class="stats-grid">
+          <div class="stat-box"><div class="stat-label">MIN</div><div class="stat-value" id="ch2Min">--</div></div>
+          <div class="stat-box"><div class="stat-label">MAX</div><div class="stat-value" id="ch2Max">--</div></div>
+          <div class="stat-box"><div class="stat-label">AVG</div><div class="stat-value" id="ch2Avg">--</div></div>
+          <div class="stat-box"><div class="stat-label">Vpp</div><div class="stat-value" id="ch2Vpp">--</div></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="footer">
+      Topics: icarus/oscilloscope/ch1 + ch2 &nbsp;|&nbsp; Broker: broker.hivemq.com
+    </div>
+  </div>
+
+  <script>
+    // ===== KONFIGURASI =====
+    const TOPIC_CH1 = "icarus/oscilloscope/ch1";
+    const TOPIC_CH2 = "icarus/oscilloscope/ch2";
+    const WS_BROKER = "wss://broker.hivemq.com:8884/mqtt";
+
+    // ===== STATE =====
+    const canvas = document.getElementById("scope");
+    const ctx = canvas.getContext("2d");
+    const statusDot = document.getElementById("statusDot");
+    const statusText = document.getElementById("statusText");
+    const packetCount = document.getElementById("packetCount");
+
+    let samplesCH1 = [];
+    let samplesCH2 = [];
+    let packetsCH1 = 0;
+    let packetsCH2 = 0;
+    let showCH1 = true;
+    let showCH2 = true;
+
+    // ===== TOGGLE CHANNEL =====
+    document.getElementById("toggleCH1").addEventListener("click", () => {
+      showCH1 = !showCH1;
+      document.getElementById("toggleCH1").classList.toggle("active", showCH1);
+      draw();
+    });
+    document.getElementById("toggleCH2").addEventListener("click", () => {
+      showCH2 = !showCH2;
+      document.getElementById("toggleCH2").classList.toggle("active", showCH2);
+      draw();
+    });
+
+    // ===== GAMBAR =====
+    function drawWave(samples, color) {
+      if (samples.length < 2) return;
+      const W = canvas.width;
+      const H = canvas.height;
+      
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2;
+      ctx.shadowColor = color;
+      ctx.shadowBlur = 4;
+      ctx.beginPath();
+      
+      for (let i = 0; i < samples.length; i++) {
+        const x = (i / (samples.length - 1)) * W;
+        const y = H - (samples[i] / 4095) * H;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+    }
+
+    function draw() {
+      const W = canvas.width;
+      const H = canvas.height;
+      
+      // Clear
+      ctx.fillStyle = "#000";
+      ctx.fillRect(0, 0, W, H);
+      
+      // Grid
+      ctx.strokeStyle = "#0f3a25";
+      ctx.lineWidth = 1;
+      for (let x = 0; x <= W; x += W/10) {
+        ctx.beginPath();
+        ctx.moveTo(x, 0); ctx.lineTo(x, H);
+        ctx.stroke();
+      }
+      for (let y = 0; y <= H; y += H/8) {
+        ctx.beginPath();
+        ctx.moveTo(0, y); ctx.lineTo(W, y);
+        ctx.stroke();
+      }
+      
+      // Center lines
+      ctx.strokeStyle = "#1a5a3a";
+      ctx.beginPath();
+      ctx.moveTo(W/2, 0); ctx.lineTo(W/2, H);
+      ctx.moveTo(0, H/2); ctx.lineTo(W, H/2);
+      ctx.stroke();
+      
+      // Waveforms
+      if (showCH1) drawWave(samplesCH1, "#00ff88");
+      if (showCH2) drawWave(samplesCH2, "#ffaa00");
+    }
+
+    // ===== HITUNG STATISTIK =====
+    function updateStats(samples, prefix) {
+      if (samples.length === 0) return;
+      let min = Infinity, max = -Infinity, sum = 0;
+      for (const v of samples) {
+        if (v < min) min = v;
+        if (v > max) max = v;
+        sum += v;
+      }
+      const avg = sum / samples.length;
+      const k = 3.3 / 4095;
+      
+      document.getElementById(prefix + "Min").textContent = (min*k).toFixed(2)+"V";
+      document.getElementById(prefix + "Max").textContent = (max*k).toFixed(2)+"V";
+      document.getElementById(prefix + "Avg").textContent = (avg*k).toFixed(2)+"V";
+      document.getElementById(prefix + "Vpp").textContent = ((max-min)*k).toFixed(2)+"V";
+    }
+
+    // ===== MQTT =====
+    const clientId = "dashboard-" + Math.random().toString(16).substr(2, 8);
+    const client = mqtt.connect(WS_BROKER, {
+      clientId, clean: true, reconnectPeriod: 2000,
+    });
+
+    client.on("connect", () => {
+      statusDot.classList.add("connected");
+      statusText.textContent = "Connected — listening to CH1 & CH2";
+      client.subscribe([TOPIC_CH1, TOPIC_CH2]);
+    });
+    client.on("reconnect", () => {
+      statusDot.classList.remove("connected");
+      statusText.textContent = "Reconnecting...";
+    });
+    client.on("error", (err) => {
+      statusText.textContent = "Error: " + err.message;
+    });
+    client.on("message", (topic, message) => {
+      try {
+        const payload = JSON.parse(message.toString());
+        if (!payload.d || !Array.isArray(payload.d)) return;
+        
+        if (topic === TOPIC_CH1) {
+          samplesCH1 = payload.d;
+          packetsCH1++;
+          updateStats(samplesCH1, "ch1");
+        } else if (topic === TOPIC_CH2) {
+          samplesCH2 = payload.d;
+          packetsCH2++;
+          updateStats(samplesCH2, "ch2");
+        }
+        packetCount.textContent = `Packets: CH1=${packetsCH1} CH2=${packetsCH2}`;
+        draw();
+      } catch (e) {
+        console.error("Parse error:", e);
+      }
+    });
+
+    draw();
+  </script>
+</body>
+</html>
